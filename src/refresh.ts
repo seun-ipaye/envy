@@ -1,5 +1,5 @@
-import type { Guild } from "discord.js";
-import { accounts, bestScore, snapshots, today, type Account, type Snapshot } from "./db.js";
+import type { Client, Guild } from "discord.js";
+import { accounts, bestScore, daysAgo, snapshots, today, type Account, type Snapshot } from "./db.js";
 import { fetchLeetCode } from "./fetchers/leetcode.js";
 import { fetchCodeforces } from "./fetchers/codeforces.js";
 import { score, TIERS, tierFor } from "./scoring.js";
@@ -50,4 +50,39 @@ export async function syncMember(guild: Guild, discordId: string) {
     if (name === target && !has) await member.roles.add(id);
     if (name !== target && has) await member.roles.remove(id);
   }
+}
+
+/** Daily: refresh every verified account, then re-sync roles. Failed fetches keep the last snapshot. */
+export async function refreshAll(client: Client) {
+  const guild = await client.guilds.fetch(config.guildId);
+  const users = new Set<string>();
+  for (const a of accounts.allVerified()) {
+    try {
+      await refreshAccount(a);
+    } catch (e) {
+      console.warn(`refresh failed for ${a.platform}:${a.handle}, keeping last snapshot`, e);
+    }
+    users.add(a.discord_id);
+  }
+  for (const id of users) await syncMember(guild, id).catch((e) => console.warn(`role sync failed for ${id}`, e));
+  console.log(`Refreshed ${users.size} users`);
+}
+
+/** Weekly: post the top 5 by Mediums gained over the last 7 days. */
+export async function weeklyPost(client: Client) {
+  if (!config.weeklyChannelId) return;
+  const since = daysAgo(7);
+  const gains = new Map<string, number>();
+  for (const a of accounts.allVerified()) {
+    const now = snapshots.latest(a.discord_id, a.platform);
+    const then = snapshots.onOrBefore(a.discord_id, a.platform, since);
+    if (!now || !then) continue;
+    gains.set(a.discord_id, Math.max(gains.get(a.discord_id) ?? 0, now.medium - then.medium));
+  }
+  const top = [...gains].filter(([, g]) => g > 0).sort((x, y) => y[1] - x[1]).slice(0, 5);
+  if (top.length === 0) return;
+  const channel = await client.channels.fetch(config.weeklyChannelId);
+  if (!channel?.isSendable()) return;
+  const lines = top.map(([id, g], i) => `${i + 1}. <@${id}> — **${g}** Mediums`);
+  await channel.send({ content: `🏆 **Most Mediums this week**\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
 }

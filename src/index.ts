@@ -1,7 +1,8 @@
 import { Client, Events, GatewayIntentBits, REST, Routes } from "discord.js";
+import cron from "node-cron";
 import { config } from "./config.js";
 import { commandData, handle, handleModal, handleSelect } from "./commands.js";
-import { syncAll } from "./refresh.js";
+import { refreshAll, syncAll, weeklyPost } from "./refresh.js";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
@@ -13,6 +14,9 @@ client.once(Events.ClientReady, async (c) => {
 
   const guild = await c.guilds.fetch(config.guildId);
   await syncAll(guild).catch((e) => console.error("Role setup failed:", e));
+
+  cron.schedule("0 6 * * *", () => refreshAll(client).catch(console.error), { timezone: "UTC" });
+  cron.schedule("0 15 * * 1", () => weeklyPost(client).catch(console.error), { timezone: "UTC" });
 });
 
 client.on(Events.InteractionCreate, async (i) => {
