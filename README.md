@@ -48,4 +48,11 @@ Stats refresh daily at 06:00 UTC. The "most Mediums this week" post goes out Mon
    npm start
    ```
 
+### Hosting on Railway
+
+1. Push the repo to GitHub, then in Railway: **New Project → Deploy from GitHub repo**.
+2. Add a **Volume** to the service, mounted at `/data`.
+3. Under **Variables**, add everything from `.env.example`, with `DB_PATH=/data/envy.db`.
+4. No port or domain is needed; the bot connects out to Discord.
+
 Tier roles are created automatically on startup. Run `npm test` for the scoring tests.
