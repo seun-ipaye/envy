@@ -1,5 +1,5 @@
 import type { Client, Guild } from "discord.js";
-import { accounts, bestScore, daysAgo, guildSettings, snapshots, today, type Account, type Snapshot } from "./db.js";
+import { accounts, bestScore, daysAgo, guildMembers, guildSettings, snapshots, today, type Account, type Snapshot } from "./db.js";
 import { fetchLeetCode } from "./fetchers/leetcode.js";
 import { fetchCodeforces } from "./fetchers/codeforces.js";
 import { score, TIERS, tierFor } from "./scoring.js";
@@ -27,8 +27,13 @@ export async function tierRoles(guild: Guild) {
 
 /** Give a member the tier role for their score in one server. A failed fetch never strips roles. */
 export async function syncMember(guild: Guild, discordId: string) {
-  const member = await guild.members.fetch(discordId).catch(() => null);
+  const member = await guild.members.fetch(discordId).catch((e) => {
+    // Only forget membership when Discord says they're really not there, not on a network blip.
+    if (e?.code === 10007 || e?.code === 10013) guildMembers.remove(guild.id, discordId);
+    return null;
+  });
   if (!member) return;
+  guildMembers.add(guild.id, discordId);
   const best = bestScore(discordId);
   const target = best === null ? null : tierFor(best).name;
   for (const [name, id] of await tierRoles(guild)) {
@@ -69,7 +74,7 @@ export async function refreshAll(client: Client) {
   await syncAll(client);
 }
 
-/** Weekly: post the top 5 by Mediums gained over the last 7 days, in every server with a weekly channel. */
+/** Weekly: in each server with a weekly channel, post its top 5 members by Mediums gained over the last 7 days. */
 export async function weeklyPost(client: Client) {
   const since = daysAgo(7);
   const gains = new Map<string, number>();
@@ -79,14 +84,15 @@ export async function weeklyPost(client: Client) {
     if (!now || !then) continue;
     gains.set(a.discord_id, Math.max(gains.get(a.discord_id) ?? 0, now.medium - then.medium));
   }
-  const top = [...gains].filter(([, g]) => g > 0).sort((x, y) => y[1] - x[1]).slice(0, 5);
-  if (top.length === 0) return;
-  const lines = top.map(([id, g], i) => `${i + 1}. <@${id}> — **${g}** Mediums`);
-  const content = `🏆 **Most Mediums this week**\n${lines.join("\n")}`;
 
   for (const s of guildSettings.all()) {
     if (!s.weekly_channel_id || !client.guilds.cache.has(s.guild_id)) continue;
+    const members = guildMembers.idsIn(s.guild_id);
+    const top = [...gains].filter(([id, g]) => g > 0 && members.has(id)).sort((x, y) => y[1] - x[1]).slice(0, 5);
+    if (top.length === 0) continue;
+    const lines = top.map(([id, g], i) => `${i + 1}. <@${id}> — **${g}** Mediums`);
     const channel = await client.channels.fetch(s.weekly_channel_id).catch(() => null);
-    if (channel?.isSendable()) await channel.send({ content, allowedMentions: { parse: [] } }).catch(console.error);
+    if (channel?.isSendable())
+      await channel.send({ content: `🏆 **Most Mediums this week**\n${lines.join("\n")}`, allowedMentions: { parse: [] } }).catch(console.error);
   }
 }

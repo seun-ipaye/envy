@@ -26,6 +26,11 @@ CREATE TABLE IF NOT EXISTS snapshots (
   score INTEGER NOT NULL,
   PRIMARY KEY (discord_id, platform, date)
 );
+CREATE TABLE IF NOT EXISTS guild_members (
+  guild_id TEXT NOT NULL,
+  discord_id TEXT NOT NULL,
+  PRIMARY KEY (guild_id, discord_id)
+);
 CREATE TABLE IF NOT EXISTS guild_settings (
   guild_id TEXT PRIMARY KEY,
   weekly_channel_id TEXT
@@ -118,13 +123,14 @@ export const snapshots = {
       )
       .get(discordId, platform, date) as Snapshot | undefined;
   },
-  /** Best score per user: latest snapshot per verified account, then the higher platform. */
-  leaderboard(limit: number): { discord_id: string; platform: Platform; score: number }[] {
+  /** Best score per member of a server: latest snapshot per verified account, then the higher platform. */
+  leaderboard(guildId: string, limit: number): { discord_id: string; platform: Platform; score: number }[] {
     return db
       .prepare(
         `WITH latest AS (
            SELECT s.* FROM snapshots s
            JOIN accounts a ON a.discord_id = s.discord_id AND a.platform = s.platform AND a.verified = 1
+           JOIN guild_members m ON m.discord_id = s.discord_id AND m.guild_id = ?
            WHERE s.date = (SELECT MAX(date) FROM snapshots s2
                            WHERE s2.discord_id = s.discord_id AND s2.platform = s.platform)
          ), ranked AS (
@@ -132,7 +138,7 @@ export const snapshots = {
          )
          SELECT discord_id, platform, score FROM ranked WHERE rn = 1 ORDER BY score DESC LIMIT ?`
       )
-      .all(limit) as { discord_id: string; platform: Platform; score: number }[];
+      .all(guildId, limit) as { discord_id: string; platform: Platform; score: number }[];
   },
 };
 
@@ -158,5 +164,24 @@ export const guildSettings = {
   },
   all(): GuildSettings[] {
     return db.prepare(`SELECT * FROM guild_settings`).all() as GuildSettings[];
+  },
+};
+
+/** Which servers each verified user is in, kept up to date by role syncs. */
+export const guildMembers = {
+  add(guildId: string, discordId: string) {
+    db.prepare(`INSERT OR IGNORE INTO guild_members (guild_id, discord_id) VALUES (?, ?)`).run(guildId, discordId);
+  },
+  remove(guildId: string, discordId: string) {
+    db.prepare(`DELETE FROM guild_members WHERE guild_id = ? AND discord_id = ?`).run(guildId, discordId);
+  },
+  idsIn(guildId: string): Set<string> {
+    const rows = db.prepare(`SELECT discord_id FROM guild_members WHERE guild_id = ?`).all(guildId) as { discord_id: string }[];
+    return new Set(rows.map((r) => r.discord_id));
+  },
+  /** Bot left the server: forget its members and settings. */
+  forgetGuild(guildId: string) {
+    db.prepare(`DELETE FROM guild_members WHERE guild_id = ?`).run(guildId);
+    db.prepare(`DELETE FROM guild_settings WHERE guild_id = ?`).run(guildId);
   },
 };

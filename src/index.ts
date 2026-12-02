@@ -1,6 +1,7 @@
 import { Client, Events, GatewayIntentBits, REST, Routes } from "discord.js";
 import cron from "node-cron";
 import { config } from "./config.js";
+import { guildMembers } from "./db.js";
 import { commandData, handle, handleModal, handleSelect } from "./commands.js";
 import { refreshAll, syncAll, syncGuild, weeklyPost } from "./refresh.js";
 
@@ -23,6 +24,11 @@ client.once(Events.ClientReady, async (c) => {
 client.on(Events.GuildCreate, (guild) => {
   console.log(`Joined ${guild.name}`);
   syncGuild(guild).catch((e) => console.error(`Role setup failed in ${guild.name}:`, e));
+});
+
+client.on(Events.GuildDelete, (guild) => {
+  console.log(`Left ${guild.name}`);
+  guildMembers.forgetGuild(guild.id);
 });
 
 client.on(Events.InteractionCreate, async (i) => {

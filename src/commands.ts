@@ -215,7 +215,8 @@ async function profile(i: ChatInputCommandInteraction) {
 }
 
 async function leaderboard(i: ChatInputCommandInteraction) {
-  const rows = snapshots.leaderboard(15);
+  if (!i.guildId) return;
+  const rows = snapshots.leaderboard(i.guildId, 15);
   if (rows.length === 0) return i.reply("Nobody's on the board yet.");
   const lines = rows.map((r, n) => `${n + 1}. <@${r.discord_id}> — **${r.score}** (${tierFor(r.score).name}, ${NAMES[r.platform]})`);
   return i.reply({ content: `**Leaderboard**\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
