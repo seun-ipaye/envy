@@ -12,10 +12,12 @@ Discord bot for competitive programmers: members verify a LeetCode or Codeforces
 | Tier | Score |
 |---|---|
 | Bronze | 0 |
-| Silver | 300 |
-| Gold | 800 |
-| Platinum | 1500 |
-| Diamond | 2500 |
+| Silver | 250 |
+| Gold | 600 |
+| Platinum | 1100 |
+| Diamond | 1800 |
+| Master | 2800 |
+| Grandmaster | 4500 |
 
 ## Verification
 

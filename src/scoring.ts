@@ -48,10 +48,12 @@ export function score(platform: Platform, s: Stats): number {
 
 export const TIERS = [
   { name: "Bronze", min: 0 },
-  { name: "Silver", min: 300 },
-  { name: "Gold", min: 800 },
-  { name: "Platinum", min: 1500 },
-  { name: "Diamond", min: 2500 },
+  { name: "Silver", min: 250 },
+  { name: "Gold", min: 600 },
+  { name: "Platinum", min: 1100 },
+  { name: "Diamond", min: 1800 },
+  { name: "Master", min: 2800 },
+  { name: "Grandmaster", min: 4500 },
 ] as const;
 
 export function tierFor(points: number): (typeof TIERS)[number] {

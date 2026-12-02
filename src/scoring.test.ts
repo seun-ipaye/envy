@@ -28,6 +28,8 @@ test("CF buckets", () => {
 
 test("tiers", () => {
   assert.equal(tierFor(0).name, "Bronze");
-  assert.equal(tierFor(1200).name, "Gold");
-  assert.equal(tierFor(9999).name, "Diamond");
+  assert.equal(tierFor(599).name, "Silver");
+  assert.equal(tierFor(1200).name, "Platinum");
+  assert.equal(tierFor(2800).name, "Master");
+  assert.equal(tierFor(9999).name, "Grandmaster");
 });
