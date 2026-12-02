@@ -1,6 +1,7 @@
 import { Client, Events, GatewayIntentBits, REST, Routes } from "discord.js";
 import { config } from "./config.js";
 import { commandData, handle, handleModal, handleSelect } from "./commands.js";
+import { syncAll } from "./refresh.js";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
@@ -9,6 +10,9 @@ client.once(Events.ClientReady, async (c) => {
     body: commandData,
   });
   console.log(`Logged in as ${c.user.tag}, commands registered`);
+
+  const guild = await c.guilds.fetch(config.guildId);
+  await syncAll(guild).catch((e) => console.error("Role setup failed:", e));
 });
 
 client.on(Events.InteractionCreate, async (i) => {

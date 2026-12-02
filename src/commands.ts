@@ -12,6 +12,7 @@ import {
   type StringSelectMenuInteraction,
 } from "discord.js";
 import { accounts, snapshots, today, type Account } from "./db.js";
+import { syncMember } from "./refresh.js";
 import { fetchLeetCode } from "./fetchers/leetcode.js";
 import { CHALLENGE_PROBLEMS, fetchCfUser, fetchCodeforces, hasCompileError } from "./fetchers/codeforces.js";
 import { score, tierFor, type Platform, type Stats } from "./scoring.js";
@@ -24,6 +25,9 @@ export const commandData = [
   new SlashCommandBuilder().setName("link").setDescription("Link a LeetCode or Codeforces account"),
   new SlashCommandBuilder().setName("verify").setDescription("Finish verifying your linked account"),
   new SlashCommandBuilder().setName("unlink").setDescription("Remove a linked account"),
+  new SlashCommandBuilder().setName("profile").setDescription("Show someone's stats")
+    .addUserOption((o) => o.setName("user").setDescription("Defaults to you")),
+  new SlashCommandBuilder().setName("leaderboard").setDescription("Top members by score"),
 ].map((c) => c.toJSON());
 
 function menu(customId: string, placeholder: string, options: { label: string; value: string }[]) {
@@ -49,6 +53,10 @@ export async function handle(i: ChatInputCommandInteraction) {
       });
     case "verify":
       return verify(i);
+    case "profile":
+      return profile(i);
+    case "leaderboard":
+      return leaderboard(i);
     case "unlink": {
       const linked = accounts.forUser(i.user.id);
       if (linked.length === 0) return i.reply({ content: "You haven't linked anything.", flags: MessageFlags.Ephemeral });
@@ -81,6 +89,7 @@ export async function handleSelect(i: StringSelectMenuInteraction) {
   }
   if (i.customId === "unlink") {
     accounts.remove(i.user.id, platform);
+    if (i.guild) await syncMember(i.guild, i.user.id).catch(console.error);
     return i.update({ content: `Unlinked ${NAMES[platform]}.`, components: [] });
   }
 }
@@ -129,6 +138,7 @@ async function verify(i: ChatInputCommandInteraction) {
   await i.deferReply({ flags: MessageFlags.Ephemeral });
   const lines: string[] = [];
   for (const a of pending) lines.push(await verifyOne(i.user.id, a));
+  if (i.guild) await syncMember(i.guild, i.user.id).catch(console.error);
   return i.editReply(lines.join("\n"));
 }
 
@@ -169,4 +179,29 @@ async function verifyOne(discordId: string, acc: Account): Promise<string> {
     console.error(e);
     return `${name} isn't responding right now. Try again in a minute.`;
   }
+}
+
+// ---- stats ----
+
+async function profile(i: ChatInputCommandInteraction) {
+  const user = i.options.getUser("user") ?? i.user;
+  const lines: string[] = [];
+  for (const a of accounts.forUser(user.id)) {
+    if (!a.verified) continue;
+    const s = snapshots.latest(user.id, a.platform);
+    if (!s) continue;
+    lines.push(
+      `**${NAMES[a.platform]}** · ${a.handle} — score **${s.score}** (${tierFor(s.score).name})\n` +
+        `E ${s.easy} · M ${s.medium} · H ${s.hard}` + (s.rating ? ` · rating ${s.rating}` : "")
+    );
+  }
+  if (lines.length === 0) return i.reply({ content: `${user} hasn't linked an account yet.`, allowedMentions: { parse: [] } });
+  return i.reply({ content: `${user}\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
+}
+
+async function leaderboard(i: ChatInputCommandInteraction) {
+  const rows = snapshots.leaderboard(15);
+  if (rows.length === 0) return i.reply("Nobody's on the board yet.");
+  const lines = rows.map((r, n) => `${n + 1}. <@${r.discord_id}> — **${r.score}** (${tierFor(r.score).name}, ${NAMES[r.platform]})`);
+  return i.reply({ content: `**Leaderboard**\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
 }
