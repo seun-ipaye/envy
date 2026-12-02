@@ -26,6 +26,10 @@ CREATE TABLE IF NOT EXISTS snapshots (
   score INTEGER NOT NULL,
   PRIMARY KEY (discord_id, platform, date)
 );
+CREATE TABLE IF NOT EXISTS guild_settings (
+  guild_id TEXT PRIMARY KEY,
+  weekly_channel_id TEXT
+);
 `);
 
 export interface Account {
@@ -43,6 +47,11 @@ export interface Snapshot extends Stats {
   platform: Platform;
   date: string;
   score: number;
+}
+
+export interface GuildSettings {
+  guild_id: string;
+  weekly_channel_id: string | null;
 }
 
 export const today = () => new Date().toISOString().slice(0, 10);
@@ -136,3 +145,18 @@ export function bestScore(discordId: string): number | null {
   }
   return best;
 }
+
+export const guildSettings = {
+  get(guildId: string): GuildSettings | undefined {
+    return db.prepare(`SELECT * FROM guild_settings WHERE guild_id = ?`).get(guildId) as GuildSettings | undefined;
+  },
+  set(guildId: string, patch: Partial<Omit<GuildSettings, "guild_id">>) {
+    const current = guildSettings.get(guildId) ?? { guild_id: guildId, weekly_channel_id: null };
+    db.prepare(
+      `INSERT OR REPLACE INTO guild_settings (guild_id, weekly_channel_id) VALUES (@guild_id, @weekly_channel_id)`
+    ).run({ ...current, ...patch });
+  },
+  all(): GuildSettings[] {
+    return db.prepare(`SELECT * FROM guild_settings`).all() as GuildSettings[];
+  },
+};

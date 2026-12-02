@@ -32,6 +32,8 @@ Discord bot for competitive programmers: members verify a LeetCode or Codeforces
 | `/profile [user]` | Score, tier, solved counts and rating |
 | `/leaderboard` | Top 15 members |
 | `/ping` | Check the bot is alive |
+| `/setup` | Admins: create tier roles and check the bot's permissions |
+| `/weekly [channel]` | Admins: turn the weekly Mediums post on in a channel, or off with no channel |
 
 Stats refresh daily at 06:00 UTC. The "most Mediums this week" post goes out Mondays at 15:00 UTC.
 
@@ -39,9 +41,10 @@ Stats refresh daily at 06:00 UTC. The "most Mediums this week" post goes out Mon
 
 1. Create an app at https://discord.com/developers/applications and add a bot. Copy the token (Bot tab) and Application ID (General Information).
 2. Invite it with the `bot` and `applications.commands` scopes and the **Manage Roles** permission.
-3. In Server Settings → Roles, put the bot's role above the tier roles and the Verified role.
-4. Copy `.env.example` to `.env` and fill it in. Lock your main channels to the `VERIFIED_ROLE_ID` role.
-5. Install and run:
+3. In Server Settings → Roles, put the bot's role above the tier roles.
+4. Copy `.env.example` to `.env` and fill it in.
+5. In each server, an admin runs `/setup`, and optionally `/weekly channel:#channel`.
+6. Install and run:
 
    ```bash
    npm install

@@ -1,9 +1,8 @@
 import type { Client, Guild } from "discord.js";
-import { accounts, bestScore, daysAgo, snapshots, today, type Account, type Snapshot } from "./db.js";
+import { accounts, bestScore, daysAgo, guildSettings, snapshots, today, type Account, type Snapshot } from "./db.js";
 import { fetchLeetCode } from "./fetchers/leetcode.js";
 import { fetchCodeforces } from "./fetchers/codeforces.js";
 import { score, TIERS, tierFor } from "./scoring.js";
-import { config } from "./config.js";
 
 /** Fetch fresh stats for one account and save today's snapshot. */
 export async function refreshAccount(a: Pick<Account, "discord_id" | "platform" | "handle">): Promise<Snapshot> {
@@ -26,23 +25,10 @@ export async function tierRoles(guild: Guild) {
   return map;
 }
 
-/** Apply verified + tier roles from what's in the DB. A failed fetch never strips roles. */
-/** On startup: make sure tier roles exist and everyone verified has the right roles. */
-export async function syncAll(guild: Guild) {
-  await tierRoles(guild);
-  const ids = new Set(accounts.allVerified().map((a) => a.discord_id));
-  for (const id of ids) await syncMember(guild, id).catch((e) => console.warn(`role sync failed for ${id}`, e));
-  console.log(`Roles ready, synced ${ids.size} verified members`);
-}
-
+/** Give a member the tier role for their score in one server. A failed fetch never strips roles. */
 export async function syncMember(guild: Guild, discordId: string) {
   const member = await guild.members.fetch(discordId).catch(() => null);
   if (!member) return;
-  const verified = accounts.forUser(discordId).some((a) => a.verified);
-  if (config.verifiedRoleId) {
-    if (verified) await member.roles.add(config.verifiedRoleId);
-    else await member.roles.remove(config.verifiedRoleId);
-  }
   const best = bestScore(discordId);
   const target = best === null ? null : tierFor(best).name;
   for (const [name, id] of await tierRoles(guild)) {
@@ -52,25 +38,39 @@ export async function syncMember(guild: Guild, discordId: string) {
   }
 }
 
-/** Daily: refresh every verified account, then re-sync roles. Failed fetches keep the last snapshot. */
+/** Sync one user's roles in every server the bot is in. */
+export async function syncEverywhere(client: Client, discordId: string) {
+  for (const guild of client.guilds.cache.values())
+    await syncMember(guild, discordId).catch((e) => console.warn(`role sync failed for ${discordId} in ${guild.name}`, e));
+}
+
+/** Make sure tier roles exist in a server and every verified member there has the right roles. */
+export async function syncGuild(guild: Guild) {
+  await tierRoles(guild);
+  const ids = new Set(accounts.allVerified().map((a) => a.discord_id));
+  for (const id of ids) await syncMember(guild, id).catch((e) => console.warn(`role sync failed for ${id} in ${guild.name}`, e));
+}
+
+export async function syncAll(client: Client) {
+  for (const guild of client.guilds.cache.values())
+    await syncGuild(guild).catch((e) => console.error(`Role setup failed in ${guild.name}:`, e));
+  console.log(`Roles synced in ${client.guilds.cache.size} servers`);
+}
+
+/** Daily: refresh every verified account, then re-sync roles everywhere. Failed fetches keep the last snapshot. */
 export async function refreshAll(client: Client) {
-  const guild = await client.guilds.fetch(config.guildId);
-  const users = new Set<string>();
   for (const a of accounts.allVerified()) {
     try {
       await refreshAccount(a);
     } catch (e) {
       console.warn(`refresh failed for ${a.platform}:${a.handle}, keeping last snapshot`, e);
     }
-    users.add(a.discord_id);
   }
-  for (const id of users) await syncMember(guild, id).catch((e) => console.warn(`role sync failed for ${id}`, e));
-  console.log(`Refreshed ${users.size} users`);
+  await syncAll(client);
 }
 
-/** Weekly: post the top 5 by Mediums gained over the last 7 days. */
+/** Weekly: post the top 5 by Mediums gained over the last 7 days, in every server with a weekly channel. */
 export async function weeklyPost(client: Client) {
-  if (!config.weeklyChannelId) return;
   const since = daysAgo(7);
   const gains = new Map<string, number>();
   for (const a of accounts.allVerified()) {
@@ -81,8 +81,12 @@ export async function weeklyPost(client: Client) {
   }
   const top = [...gains].filter(([, g]) => g > 0).sort((x, y) => y[1] - x[1]).slice(0, 5);
   if (top.length === 0) return;
-  const channel = await client.channels.fetch(config.weeklyChannelId);
-  if (!channel?.isSendable()) return;
   const lines = top.map(([id, g], i) => `${i + 1}. <@${id}> — **${g}** Mediums`);
-  await channel.send({ content: `🏆 **Most Mediums this week**\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
+  const content = `🏆 **Most Mediums this week**\n${lines.join("\n")}`;
+
+  for (const s of guildSettings.all()) {
+    if (!s.weekly_channel_id || !client.guilds.cache.has(s.guild_id)) continue;
+    const channel = await client.channels.fetch(s.weekly_channel_id).catch(() => null);
+    if (channel?.isSendable()) await channel.send({ content, allowedMentions: { parse: [] } }).catch(console.error);
+  }
 }

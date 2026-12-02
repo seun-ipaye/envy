@@ -1,8 +1,11 @@
 import { randomBytes } from "node:crypto";
 import {
   ActionRowBuilder,
+  ChannelType,
+  InteractionContextType,
   MessageFlags,
   ModalBuilder,
+  PermissionFlagsBits,
   SlashCommandBuilder,
   StringSelectMenuBuilder,
   TextInputBuilder,
@@ -11,11 +14,11 @@ import {
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
 } from "discord.js";
-import { accounts, snapshots, today, type Account } from "./db.js";
-import { syncMember } from "./refresh.js";
+import { accounts, guildSettings, snapshots, today, type Account } from "./db.js";
+import { syncEverywhere, syncGuild, tierRoles } from "./refresh.js";
 import { fetchLeetCode } from "./fetchers/leetcode.js";
 import { CHALLENGE_PROBLEMS, fetchCfUser, fetchCodeforces, hasCompileError } from "./fetchers/codeforces.js";
-import { score, tierFor, type Platform, type Stats } from "./scoring.js";
+import { score, TIERS, tierFor, type Platform, type Stats } from "./scoring.js";
 
 const CF_WINDOW_SEC = 5 * 60;
 const NAMES: Record<Platform, string> = { lc: "LeetCode", cf: "Codeforces" };
@@ -28,7 +31,15 @@ export const commandData = [
   new SlashCommandBuilder().setName("profile").setDescription("Show someone's stats")
     .addUserOption((o) => o.setName("user").setDescription("Defaults to you")),
   new SlashCommandBuilder().setName("leaderboard").setDescription("Top members by score"),
-].map((c) => c.toJSON());
+  new SlashCommandBuilder().setName("setup").setDescription("Create tier roles and check permissions (admins)")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("weekly").setDescription("Turn the weekly Mediums post on or off (admins)")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addChannelOption((o) =>
+      o.setName("channel").setDescription("Where to post. Leave empty to turn it off")
+        .addChannelTypes(ChannelType.GuildText, ChannelType.GuildAnnouncement)
+    ),
+].map((c) => ({ ...c.toJSON(), contexts: [InteractionContextType.Guild] }));
 
 function menu(customId: string, placeholder: string, options: { label: string; value: string }[]) {
   return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
@@ -57,6 +68,10 @@ export async function handle(i: ChatInputCommandInteraction) {
       return profile(i);
     case "leaderboard":
       return leaderboard(i);
+    case "setup":
+      return setup(i);
+    case "weekly":
+      return weekly(i);
     case "unlink": {
       const linked = accounts.forUser(i.user.id);
       if (linked.length === 0) return i.reply({ content: "You haven't linked anything.", flags: MessageFlags.Ephemeral });
@@ -89,7 +104,7 @@ export async function handleSelect(i: StringSelectMenuInteraction) {
   }
   if (i.customId === "unlink") {
     accounts.remove(i.user.id, platform);
-    if (i.guild) await syncMember(i.guild, i.user.id).catch(console.error);
+    await syncEverywhere(i.client, i.user.id);
     return i.update({ content: `Unlinked ${NAMES[platform]}.`, components: [] });
   }
 }
@@ -138,7 +153,7 @@ async function verify(i: ChatInputCommandInteraction) {
   await i.deferReply({ flags: MessageFlags.Ephemeral });
   const lines: string[] = [];
   for (const a of pending) lines.push(await verifyOne(i.user.id, a));
-  if (i.guild) await syncMember(i.guild, i.user.id).catch(console.error);
+  await syncEverywhere(i.client, i.user.id);
   return i.editReply(lines.join("\n"));
 }
 
@@ -204,4 +219,42 @@ async function leaderboard(i: ChatInputCommandInteraction) {
   if (rows.length === 0) return i.reply("Nobody's on the board yet.");
   const lines = rows.map((r, n) => `${n + 1}. <@${r.discord_id}> — **${r.score}** (${tierFor(r.score).name}, ${NAMES[r.platform]})`);
   return i.reply({ content: `**Leaderboard**\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
+}
+
+// ---- admin ----
+
+async function setup(i: ChatInputCommandInteraction) {
+  const guild = i.guild;
+  if (!guild) return;
+  await i.deferReply({ flags: MessageFlags.Ephemeral });
+
+  const me = await guild.members.fetchMe();
+  if (!me.permissions.has(PermissionFlagsBits.ManageRoles))
+    return i.editReply("⚠️ I need the **Manage Roles** permission. Give my role that permission, then run `/setup` again.");
+
+  const roles = await tierRoles(guild);
+  const blocked = TIERS.filter((t) => (guild.roles.cache.get(roles.get(t.name)!)?.position ?? 0) >= me.roles.highest.position);
+  if (blocked.length)
+    return i.editReply(
+      `⚠️ My role is below ${blocked.map((t) => `<@&${roles.get(t.name)}>`).join(" ")}, so I can't give those out. ` +
+        "Drag my role above them in Server Settings → Roles, then run `/setup` again."
+    );
+
+  await syncGuild(guild);
+  const weekly = guildSettings.get(guild.id)?.weekly_channel_id;
+  return i.editReply(
+    `✅ Envy is set up.\n` +
+      `Tier roles: ${TIERS.map((t) => `<@&${roles.get(t.name)}>`).join(" ")}\n` +
+      `Weekly post: ${weekly ? `<#${weekly}>` : "off (turn it on with `/weekly`)"}`
+  );
+}
+
+async function weekly(i: ChatInputCommandInteraction) {
+  if (!i.guildId) return;
+  const channel = i.options.getChannel("channel");
+  guildSettings.set(i.guildId, { weekly_channel_id: channel?.id ?? null });
+  return i.reply({
+    flags: MessageFlags.Ephemeral,
+    content: channel ? `Weekly post will go to <#${channel.id}> on Mondays.` : "Weekly post turned off.",
+  });
 }

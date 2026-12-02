@@ -2,21 +2,27 @@ import { Client, Events, GatewayIntentBits, REST, Routes } from "discord.js";
 import cron from "node-cron";
 import { config } from "./config.js";
 import { commandData, handle, handleModal, handleSelect } from "./commands.js";
-import { refreshAll, syncAll, weeklyPost } from "./refresh.js";
+import { refreshAll, syncAll, syncGuild, weeklyPost } from "./refresh.js";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
+const rest = new REST().setToken(config.token);
 
 client.once(Events.ClientReady, async (c) => {
-  await new REST().setToken(config.token).put(Routes.applicationGuildCommands(config.clientId, config.guildId), {
-    body: commandData,
-  });
-  console.log(`Logged in as ${c.user.tag}, commands registered`);
+  await rest.put(Routes.applicationCommands(config.clientId), { body: commandData });
+  // Clear old per-server copies so commands don't show up twice.
+  for (const g of c.guilds.cache.values())
+    await rest.put(Routes.applicationGuildCommands(config.clientId, g.id), { body: [] }).catch(() => {});
+  console.log(`Logged in as ${c.user.tag}, commands registered globally (${c.guilds.cache.size} servers)`);
 
-  const guild = await c.guilds.fetch(config.guildId);
-  await syncAll(guild).catch((e) => console.error("Role setup failed:", e));
+  await syncAll(client);
 
   cron.schedule("0 6 * * *", () => refreshAll(client).catch(console.error), { timezone: "UTC" });
   cron.schedule("0 15 * * 1", () => weeklyPost(client).catch(console.error), { timezone: "UTC" });
+});
+
+client.on(Events.GuildCreate, (guild) => {
+  console.log(`Joined ${guild.name}`);
+  syncGuild(guild).catch((e) => console.error(`Role setup failed in ${guild.name}:`, e));
 });
 
 client.on(Events.InteractionCreate, async (i) => {
