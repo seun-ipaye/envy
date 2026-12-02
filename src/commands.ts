@@ -1,62 +1,172 @@
 import { randomBytes } from "node:crypto";
-import { SlashCommandBuilder, MessageFlags, type ChatInputCommandInteraction, type SlashCommandStringOption } from "discord.js";
-import { accounts, snapshots, today } from "./db.js";
+import {
+  ActionRowBuilder,
+  MessageFlags,
+  ModalBuilder,
+  SlashCommandBuilder,
+  StringSelectMenuBuilder,
+  TextInputBuilder,
+  TextInputStyle,
+  type ChatInputCommandInteraction,
+  type ModalSubmitInteraction,
+  type StringSelectMenuInteraction,
+} from "discord.js";
+import { accounts, snapshots, today, type Account } from "./db.js";
 import { fetchLeetCode } from "./fetchers/leetcode.js";
-import { score, tierFor, type Platform } from "./scoring.js";
+import { CHALLENGE_PROBLEMS, fetchCfUser, fetchCodeforces, hasCompileError } from "./fetchers/codeforces.js";
+import { score, tierFor, type Platform, type Stats } from "./scoring.js";
 
+const CF_WINDOW_SEC = 5 * 60;
 const NAMES: Record<Platform, string> = { lc: "LeetCode", cf: "Codeforces" };
-const platformOption = (o: SlashCommandStringOption) =>
-  o.setName("platform").setDescription("Which site").setRequired(true).addChoices({ name: "LeetCode", value: "lc" });
 
 export const commandData = [
   new SlashCommandBuilder().setName("ping").setDescription("Check that the bot is alive"),
-  new SlashCommandBuilder().setName("link").setDescription("Link a LeetCode account")
-    .addStringOption(platformOption)
-    .addStringOption((o) => o.setName("handle").setDescription("Your username").setRequired(true)),
-  new SlashCommandBuilder().setName("verify").setDescription("Finish verifying a linked account").addStringOption(platformOption),
+  new SlashCommandBuilder().setName("link").setDescription("Link a LeetCode or Codeforces account"),
+  new SlashCommandBuilder().setName("verify").setDescription("Finish verifying your linked account"),
+  new SlashCommandBuilder().setName("unlink").setDescription("Remove a linked account"),
 ].map((c) => c.toJSON());
 
+function menu(customId: string, placeholder: string, options: { label: string; value: string }[]) {
+  return new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(
+    new StringSelectMenuBuilder().setCustomId(customId).setPlaceholder(placeholder).addOptions(options)
+  );
+}
+
+// ---- slash commands ----
+
 export async function handle(i: ChatInputCommandInteraction) {
-  const platform = i.options.getString("platform") as Platform | null;
   switch (i.commandName) {
     case "ping":
       return i.reply(`Pong! ${i.client.ws.ping}ms`);
     case "link":
-      return link(i, platform!, i.options.getString("handle", true).trim());
+      return i.reply({
+        flags: MessageFlags.Ephemeral,
+        content: "Which site do you want to link?",
+        components: [menu("link", "Pick a site", [
+          { label: "LeetCode", value: "lc" },
+          { label: "Codeforces", value: "cf" },
+        ])],
+      });
     case "verify":
-      return verify(i, platform!);
+      return verify(i);
+    case "unlink": {
+      const linked = accounts.forUser(i.user.id);
+      if (linked.length === 0) return i.reply({ content: "You haven't linked anything.", flags: MessageFlags.Ephemeral });
+      return i.reply({
+        flags: MessageFlags.Ephemeral,
+        content: "Which account do you want to remove?",
+        components: [menu("unlink", "Pick an account", linked.map((a) => ({ label: `${NAMES[a.platform]} · ${a.handle}`, value: a.platform })))],
+      });
+    }
   }
 }
 
-async function link(i: ChatInputCommandInteraction, platform: Platform, handle: string) {
-  const code = `envy-${randomBytes(3).toString("hex")}`;
-  accounts.startLink({ discord_id: i.user.id, platform, handle, code, challenge: null, challenge_started: null });
-  return i.reply({
-    flags: MessageFlags.Ephemeral,
-    content:
-      `1. Go to https://leetcode.com/profile/ and paste \`${code}\` anywhere in your **Summary**, then save.\n` +
-      `2. Run \`/verify platform:LeetCode\`.\nYou can delete the code once you're verified.`,
-  });
+// ---- dropdowns ----
+
+export async function handleSelect(i: StringSelectMenuInteraction) {
+  const platform = i.values[0] as Platform;
+  if (i.customId === "link") {
+    const input = new TextInputBuilder()
+      .setCustomId("handle")
+      .setLabel(`Your ${NAMES[platform]} ${platform === "lc" ? "username" : "handle"}`)
+      .setStyle(TextInputStyle.Short)
+      .setRequired(true)
+      .setMaxLength(40);
+    return i.showModal(
+      new ModalBuilder()
+        .setCustomId(`link:${platform}`)
+        .setTitle(`Link ${NAMES[platform]}`)
+        .addComponents(new ActionRowBuilder<TextInputBuilder>().addComponents(input))
+    );
+  }
+  if (i.customId === "unlink") {
+    accounts.remove(i.user.id, platform);
+    return i.update({ content: `Unlinked ${NAMES[platform]}.`, components: [] });
+  }
 }
 
-async function verify(i: ChatInputCommandInteraction, platform: Platform) {
-  const acc = accounts.get(i.user.id, platform);
-  if (!acc) return i.reply({ content: "Run `/link` first.", flags: MessageFlags.Ephemeral });
-  if (acc.verified) return i.reply({ content: `Already verified as **${acc.handle}**.`, flags: MessageFlags.Ephemeral });
+// ---- username form ----
+
+export async function handleModal(i: ModalSubmitInteraction) {
+  const [kind, platform] = i.customId.split(":") as [string, Platform];
+  if (kind !== "link") return;
+  const content = startLink(i.user.id, platform, i.fields.getTextInputValue("handle").trim());
+  if (i.isFromMessage()) return i.update({ content, components: [] });
+  return i.reply({ content, flags: MessageFlags.Ephemeral });
+}
+
+function startLink(discordId: string, platform: Platform, handle: string): string {
+  if (accounts.takenBy(platform, handle, discordId)) return `That ${NAMES[platform]} account is already linked to someone else.`;
+
+  if (platform === "lc") {
+    const code = `envy-${randomBytes(3).toString("hex")}`;
+    accounts.startLink({ discord_id: discordId, platform, handle, code, challenge: null, challenge_started: null });
+    return (
+      `1. Go to https://leetcode.com/profile/ and paste \`${code}\` anywhere in your **Summary**, then save.\n` +
+      `2. Run \`/verify\`.\nYou can delete the code once you're verified.`
+    );
+  }
+
+  const challenge = CHALLENGE_PROBLEMS[Math.floor(Math.random() * CHALLENGE_PROBLEMS.length)];
+  const started = Math.floor(Date.now() / 1000);
+  accounts.startLink({ discord_id: discordId, platform, handle, code: null, challenge, challenge_started: started });
+  const [contest, index] = [challenge.slice(0, -1), challenge.slice(-1)];
+  return (
+    `Within 5 minutes, submit anything that **fails to compile** to ` +
+    `https://codeforces.com/problemset/problem/${contest}/${index} as **${handle}**, then run \`/verify\`.`
+  );
+}
+
+// ---- verification ----
+
+async function verify(i: ChatInputCommandInteraction) {
+  const all = accounts.forUser(i.user.id);
+  const pending = all.filter((a) => !a.verified);
+  if (pending.length === 0) {
+    const content = all.length ? "You're already verified. Use `/link` to add another account." : "Run `/link` first.";
+    return i.reply({ content, flags: MessageFlags.Ephemeral });
+  }
   await i.deferReply({ flags: MessageFlags.Ephemeral });
+  const lines: string[] = [];
+  for (const a of pending) lines.push(await verifyOne(i.user.id, a));
+  return i.editReply(lines.join("\n"));
+}
 
+async function verifyOne(discordId: string, acc: Account): Promise<string> {
+  const name = NAMES[acc.platform];
   try {
-    const p = await fetchLeetCode(acc.handle);
-    if (!p) return i.editReply(`LeetCode user **${acc.handle}** not found.`);
-    if (!acc.code || !p.aboutMe.includes(acc.code))
-      return i.editReply(`Couldn't find \`${acc.code}\` in your LeetCode summary yet. Save it and try again.`);
+    let handle: string;
+    let stats: Stats;
 
-    accounts.markVerified(i.user.id, platform, p.username);
-    const s = score(platform, p.stats);
-    snapshots.insert({ discord_id: i.user.id, platform, date: today(), ...p.stats, score: s });
-    return i.editReply(`✅ Verified **${p.username}** on ${NAMES[platform]}. Score: **${s}** (${tierFor(s).name}).`);
+    if (acc.platform === "lc") {
+      const p = await fetchLeetCode(acc.handle);
+      if (!p) return `${name}: user **${acc.handle}** not found.`;
+      if (!acc.code || !p.aboutMe.includes(acc.code))
+        return `${name}: couldn't find \`${acc.code}\` in your summary yet. Save it and try again.`;
+      handle = p.username;
+      stats = p.stats;
+    } else {
+      if (!acc.challenge || !acc.challenge_started) return `${name}: no active challenge. Run \`/link\` again.`;
+      if (Date.now() / 1000 - acc.challenge_started > CF_WINDOW_SEC)
+        return `${name}: the 5-minute window expired. Run \`/link\` again for a new problem.`;
+      const u = await fetchCfUser(acc.handle);
+      if (!u) return `${name}: user **${acc.handle}** not found.`;
+      if (!(await hasCompileError(u.handle, acc.challenge, acc.challenge_started)))
+        return `${name}: no compile error on ${acc.challenge} yet. It can take a few seconds to show up.`;
+      handle = u.handle;
+      const s = await fetchCodeforces(handle);
+      if (!s) return `${name}: user **${handle}** not found.`;
+      stats = s;
+    }
+
+    if (accounts.takenBy(acc.platform, handle, discordId)) return `${name}: that account is already linked to someone else.`;
+
+    accounts.markVerified(discordId, acc.platform, handle);
+    const pts = score(acc.platform, stats);
+    snapshots.insert({ discord_id: discordId, platform: acc.platform, date: today(), ...stats, score: pts });
+    return `✅ ${name}: verified **${handle}**. Score **${pts}** (${tierFor(pts).name}).`;
   } catch (e) {
     console.error(e);
-    return i.editReply(`${NAMES[platform]} isn't responding right now. Try again in a minute.`);
+    return `${name} isn't responding right now. Try again in a minute.`;
   }
 }

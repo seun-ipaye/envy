@@ -1,6 +1,6 @@
 import { Client, Events, GatewayIntentBits, REST, Routes } from "discord.js";
 import { config } from "./config.js";
-import { commandData, handle } from "./commands.js";
+import { commandData, handle, handleModal, handleSelect } from "./commands.js";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
@@ -12,11 +12,13 @@ client.once(Events.ClientReady, async (c) => {
 });
 
 client.on(Events.InteractionCreate, async (i) => {
-  if (!i.isChatInputCommand()) return;
   try {
-    await handle(i);
+    if (i.isChatInputCommand()) await handle(i);
+    else if (i.isStringSelectMenu()) await handleSelect(i);
+    else if (i.isModalSubmit()) await handleModal(i);
   } catch (e) {
     console.error(e);
+    if (!i.isRepliable()) return;
     if (i.deferred || i.replied) await i.editReply("Something went wrong.").catch(() => {});
     else await i.reply({ content: "Something went wrong.", ephemeral: true }).catch(() => {});
   }
