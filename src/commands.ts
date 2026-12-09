@@ -1,7 +1,10 @@
 import { randomBytes } from "node:crypto";
 import {
   ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
   ChannelType,
+  EmbedBuilder,
   InteractionContextType,
   MessageFlags,
   ModalBuilder,
@@ -10,6 +13,7 @@ import {
   StringSelectMenuBuilder,
   TextInputBuilder,
   TextInputStyle,
+  type ButtonInteraction,
   type ChatInputCommandInteraction,
   type ModalSubmitInteraction,
   type StringSelectMenuInteraction,
@@ -33,6 +37,8 @@ export const commandData = [
   new SlashCommandBuilder().setName("leaderboard").setDescription("Top members by score"),
   new SlashCommandBuilder().setName("setup").setDescription("Create tier roles and check permissions (admins)")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
+  new SlashCommandBuilder().setName("panel").setDescription("Post the verify panel in this channel (admins)")
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName("weekly").setDescription("Turn the weekly Mediums post on or off (admins)")
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .addChannelOption((o) =>
@@ -54,14 +60,7 @@ export async function handle(i: ChatInputCommandInteraction) {
     case "ping":
       return i.reply(`Pong! ${i.client.ws.ping}ms`);
     case "link":
-      return i.reply({
-        flags: MessageFlags.Ephemeral,
-        content: "Which site do you want to link?",
-        components: [menu("link", "Pick a site", [
-          { label: "LeetCode", value: "lc" },
-          { label: "Codeforces", value: "cf" },
-        ])],
-      });
+      return linkPrompt(i);
     case "verify":
       return verify(i);
     case "profile":
@@ -72,6 +71,8 @@ export async function handle(i: ChatInputCommandInteraction) {
       return setup(i);
     case "weekly":
       return weekly(i);
+    case "panel":
+      return panel(i);
     case "unlink": {
       const linked = accounts.forUser(i.user.id);
       if (linked.length === 0) return i.reply({ content: "You haven't linked anything.", flags: MessageFlags.Ephemeral });
@@ -143,7 +144,18 @@ function startLink(discordId: string, platform: Platform, handle: string): strin
 
 // ---- verification ----
 
-async function verify(i: ChatInputCommandInteraction) {
+function linkPrompt(i: ChatInputCommandInteraction | ButtonInteraction) {
+  return i.reply({
+    flags: MessageFlags.Ephemeral,
+    content: "Which site do you want to link?",
+    components: [menu("link", "Pick a site", [
+      { label: "LeetCode", value: "lc" },
+      { label: "Codeforces", value: "cf" },
+    ])],
+  });
+}
+
+async function verify(i: ChatInputCommandInteraction | ButtonInteraction) {
   const all = accounts.forUser(i.user.id);
   const pending = all.filter((a) => !a.verified);
   if (pending.length === 0) {
@@ -198,20 +210,26 @@ async function verifyOne(discordId: string, acc: Account): Promise<string> {
 
 // ---- stats ----
 
-async function profile(i: ChatInputCommandInteraction) {
-  const user = i.options.getUser("user") ?? i.user;
+/** One line block per verified account, or null if the user has none. */
+function profileText(discordId: string): string | null {
   const lines: string[] = [];
-  for (const a of accounts.forUser(user.id)) {
+  for (const a of accounts.forUser(discordId)) {
     if (!a.verified) continue;
-    const s = snapshots.latest(user.id, a.platform);
+    const s = snapshots.latest(discordId, a.platform);
     if (!s) continue;
     lines.push(
       `**${NAMES[a.platform]}** · ${a.handle} — score **${s.score}** (${tierFor(s.score).name})\n` +
         `E ${s.easy} · M ${s.medium} · H ${s.hard}` + (s.rating ? ` · rating ${s.rating}` : "")
     );
   }
-  if (lines.length === 0) return i.reply({ content: `${user} hasn't linked an account yet.`, allowedMentions: { parse: [] } });
-  return i.reply({ content: `${user}\n${lines.join("\n")}`, allowedMentions: { parse: [] } });
+  return lines.length ? lines.join("\n") : null;
+}
+
+async function profile(i: ChatInputCommandInteraction) {
+  const user = i.options.getUser("user") ?? i.user;
+  const text = profileText(user.id);
+  if (!text) return i.reply({ content: `${user} hasn't linked an account yet.`, allowedMentions: { parse: [] } });
+  return i.reply({ content: `${user}\n${text}`, allowedMentions: { parse: [] } });
 }
 
 async function leaderboard(i: ChatInputCommandInteraction) {
@@ -258,4 +276,48 @@ async function weekly(i: ChatInputCommandInteraction) {
     flags: MessageFlags.Ephemeral,
     content: channel ? `Weekly post will go to <#${channel.id}> on Mondays.` : "Weekly post turned off.",
   });
+}
+
+// ---- verify panel ----
+
+async function panel(i: ChatInputCommandInteraction) {
+  const channel = i.channel;
+  if (!channel?.isSendable()) return i.reply({ content: "I can't post in this channel.", flags: MessageFlags.Ephemeral });
+
+  const embed = new EmbedBuilder()
+    .setColor(0xe67e22)
+    .setTitle(`妒 Welcome to ${i.guild?.name ?? "the server"}`)
+    .setDescription(
+      "Link your **LeetCode** or **Codeforces** account to get your rank and tier role.\n\n" +
+        "**1.** Click **Link account** and enter your username.\n" +
+        "**2.** Follow the quick step to prove it's yours.\n" +
+        "**3.** Click **Verify**. You'll get a tier role from Bronze to Grandmaster."
+    )
+    .setFooter({ text: "Envy only reads public profile stats. It never asks for a password." });
+
+  const buttons = new ActionRowBuilder<ButtonBuilder>().addComponents(
+    new ButtonBuilder().setCustomId("panel:link").setLabel("Link account").setStyle(ButtonStyle.Primary).setEmoji("🔗"),
+    new ButtonBuilder().setCustomId("panel:verify").setLabel("Verify").setStyle(ButtonStyle.Success).setEmoji("✅"),
+    new ButtonBuilder().setCustomId("panel:profile").setLabel("My rank").setStyle(ButtonStyle.Secondary).setEmoji("📊")
+  );
+
+  const msg = await channel.send({ embeds: [embed], components: [buttons] });
+  const pinned = await msg.pin().then(() => true, () => false);
+  return i.reply({
+    flags: MessageFlags.Ephemeral,
+    content: pinned ? "Panel posted and pinned." : "Panel posted. Pin it yourself (I need **Pin Messages** to do it).",
+  });
+}
+
+export async function handleButton(i: ButtonInteraction) {
+  switch (i.customId) {
+    case "panel:link":
+      return linkPrompt(i);
+    case "panel:verify":
+      return verify(i);
+    case "panel:profile": {
+      const content = profileText(i.user.id);
+      return i.reply({ flags: MessageFlags.Ephemeral, content: content ?? "You haven't verified an account yet. Click **Link account** to start." });
+    }
+  }
 }

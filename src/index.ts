@@ -2,7 +2,7 @@ import { Client, Events, GatewayIntentBits, REST, Routes } from "discord.js";
 import cron from "node-cron";
 import { config } from "./config.js";
 import { guildMembers } from "./db.js";
-import { commandData, handle, handleModal, handleSelect } from "./commands.js";
+import { commandData, handle, handleButton, handleModal, handleSelect } from "./commands.js";
 import { refreshAll, syncAll, syncGuild, weeklyPost } from "./refresh.js";
 
 const client = new Client({ intents: [GatewayIntentBits.Guilds] });
@@ -34,6 +34,7 @@ client.on(Events.GuildDelete, (guild) => {
 client.on(Events.InteractionCreate, async (i) => {
   try {
     if (i.isChatInputCommand()) await handle(i);
+    else if (i.isButton()) await handleButton(i);
     else if (i.isStringSelectMenu()) await handleSelect(i);
     else if (i.isModalSubmit()) await handleModal(i);
   } catch (e) {

@@ -35,6 +35,7 @@ Discord bot for competitive programmers: members verify a LeetCode or Codeforces
 | `/leaderboard` | Top 15 members |
 | `/ping` | Check the bot is alive |
 | `/setup` | Admins: create tier roles and check the bot's permissions |
+| `/panel` | Admins: post a verify panel with Link / Verify / My rank buttons |
 | `/weekly [channel]` | Admins: turn the weekly Mediums post on in a channel, or off with no channel |
 
 Stats refresh daily at 06:00 UTC. The "most Mediums this week" post goes out Mondays at 15:00 UTC.
